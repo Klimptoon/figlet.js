@@ -1,0 +1,136 @@
+name: Figlet vertical rule 5 verification
+on:
+  push:
+    branches: [ci/figlet-vertical-rule5-tests]
+permissions:
+  contents: read
+concurrency:
+  group: figlet-vertical-rule5-tests
+  cancel-in-progress: true
+env:
+  CI: 'true'
+  npm_config_ignore_scripts: 'true'
+  npm_config_audit: 'false'
+  npm_config_fund: 'false'
+jobs:
+  verify:
+    if: github.repository == 'Klimptoon/figlet.js' && github.ref == 'refs/heads/ci/figlet-vertical-rule5-tests'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Verify unchanged dependency manifest and lock, reviewed patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(node --version)" = v24.24.0
+          test "$(git hash-object package.json)" = ab332606dfce0d8a89694ee221581619c68921e4
+          test "$(git hash-object package-lock.json)" = d50bf59cb72052417aa1099719fa0f8e32790f25
+          test "$(git hash-object vitest.config.ts)" = c58c5cc09f0eaeeb6af4cf965539bc6a2845271e
+          test "$(git hash-object src/figlet.ts)" = 6dbd927acf343c28b0cc59210299999bacf4d61f
+          test "$(git hash-object test/figlet.test.ts)" = a3ded8ca8af921ac345a787d6730e1ba955f6fcd
+          test ! -e .npmrc
+          test "$(npm config get ignore-scripts)" = true
+      - name: Frozen dependencies, no lifecycle scripts
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          test "$(git hash-object package-lock.json)" = d50bf59cb72052417aa1099719fa0f8e32790f25
+          test "$(git hash-object package.json)" = ab332606dfce0d8a89694ee221581619c68921e4
+          test "$(node -p "require('./node_modules/vitest/package.json').version")" = 4.1.11
+      - name: Native RED for only the new vertical-rule cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'git checkout -- src/figlet.ts' EXIT
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          path = Path('src/figlet.ts')
+          original = path.read_bytes()
+          old = b'if (vRule5_Smush(ch1, ch2)) {'
+          new = b'''if (
+                      opts.fittingRules &&
+                      opts.fittingRules.vRule5 &&
+                      vRule5_Smush(ch1, ch2)
+                    ) {'''
+          assert original.count(new) == 1
+          base = original.replace(new, old)
+          assert hashlib.sha1(b'blob '+str(len(base)).encode()+b'\0'+base).hexdigest() == '7cbfc9f2de0aa2e19637b7efc1a7b82cd9758749'
+          path.write_bytes(base)
+          PY
+          test "$(git hash-object src/figlet.ts)" = 7cbfc9f2de0aa2e19637b7efc1a7b82cd9758749
+          log="$RUNNER_TEMP/figlet-vertical-red.json"
+          set +e
+          npm test -- test/figlet.test.ts -t 'vertical smushing rule 5' --reporter=json --outputFile="$log"
+          rc=$?
+          set -e
+          test "$rc" -ne 0
+          python3 - "$log" <<'PY'
+          import json, sys
+          from pathlib import Path
+          report = json.loads(Path(sys.argv[1]).read_text())
+          results = [r for f in report['testResults'] for r in f['assertionResults']]
+          active = [r for r in results if r['status'] in {'passed', 'failed'}]
+          assert len(active) == 17, [r.get('fullName') for r in active]
+          assert all('vertical smushing rule 5 (supersmushing)' in r['fullName'] for r in active)
+          failed = [r for r in active if r['status'] == 'failed']
+          passed = [r for r in active if r['status'] == 'passed']
+          expected = {
+              'one-row glyphs: rule 2 only, two bars',
+              'one-row glyphs: rule 2 only, three bars',
+              'three-row glyphs: rule 2 only, no overlap',
+              'three-row glyphs: rule 1 only, one overlap',
+          }
+          assert len(failed) == 4 and len(passed) == 13
+          assert {r['title'] for r in failed} == expected
+          for r in failed:
+              messages = '\n'.join(r['failureMessages'])
+              assert 'AssertionError' in messages
+              assert 'figlet.test.ts:' in messages
+              print(r['fullName'], messages)
+          print('Actual native original source: four expected assertion failures, thirteen controls passed.')
+          PY
+          git checkout -- src/figlet.ts
+          trap - EXIT
+          test "$(git hash-object src/figlet.ts)" = 6dbd927acf343c28b0cc59210299999bacf4d61f
+          test "$(git hash-object test/figlet.test.ts)" = a3ded8ca8af921ac345a787d6730e1ba955f6fcd
+      - name: Actual relevant Vitest suite on final source
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/figlet-vertical-green.json"
+          npm test -- test/figlet.test.ts --reporter=json --outputFile="$log"
+          python3 - "$log" <<'PY'
+          import json, sys
+          from pathlib import Path
+          report = json.loads(Path(sys.argv[1]).read_text())
+          results = [r for f in report['testResults'] for r in f['assertionResults']]
+          assert len(results) == 52
+          assert all(r['status'] == 'passed' for r in results)
+          assert len([r for r in results if 'vertical smushing rule 5 (supersmushing)' in r['fullName']]) == 17
+          print('Actual native relevant suite: 52 passed including all 17 new vertical-rule cases.')
+          PY
+      - name: TypeScript type check
+        run: npm run type-check
+      - name: Changed-source formatting check
+        run: ./node_modules/.bin/prettier --check src/figlet.ts
+      - name: Verify exact candidate unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object package.json)" = ab332606dfce0d8a89694ee221581619c68921e4
+          test "$(git hash-object package-lock.json)" = d50bf59cb72052417aa1099719fa0f8e32790f25
+          test "$(git hash-object src/figlet.ts)" = 6dbd927acf343c28b0cc59210299999bacf4d61f
+          test "$(git hash-object test/figlet.test.ts)" = a3ded8ca8af921ac345a787d6730e1ba955f6fcd
+          git diff --exit-code
