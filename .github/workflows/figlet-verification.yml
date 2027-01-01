@@ -1,0 +1,54 @@
+name: Figlet unsupported line verification
+on:
+  push:
+    branches: [ci/figlet-unsupported-line-tests]
+permissions:
+  contents: read
+concurrency:
+  group: figlet-unsupported-line-tests
+  cancel-in-progress: true
+env:
+  CI: 'true'
+  npm_config_ignore_scripts: 'true'
+  npm_config_audit: 'false'
+  npm_config_fund: 'false'
+jobs:
+  verify:
+    if: github.repository == 'Klimptoon/figlet.js' && github.ref == 'refs/heads/ci/figlet-unsupported-line-tests'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Verify unchanged dependency manifest and lock, reviewed patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object package.json)" = "ab332606dfce0d8a89694ee221581619c68921e4"
+          test "$(git hash-object package-lock.json)" = "d50bf59cb72052417aa1099719fa0f8e32790f25"
+          test "$(git hash-object src/figlet.ts)" = "acbbd277d694e438f238a3085f98c99da918c148"
+          test "$(git hash-object test/figlet.test.ts)" = "3cb5036f787a044e96268c5e673d7e01017959d2"
+          test ! -e .npmrc
+          test "$(npm config get ignore-scripts)" = true
+      - name: Frozen dependencies, no lifecycle scripts
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          test "$(git hash-object package-lock.json)" = "d50bf59cb72052417aa1099719fa0f8e32790f25"
+          test "$(git hash-object package.json)" = "ab332606dfce0d8a89694ee221581619c68921e4"
+      - name: Actual relevant Vitest suite
+        run: npm test -- test/figlet.test.ts
+      - name: TypeScript type check
+        run: npm run type-check
+      - name: Changed-source formatting check
+        run: ./node_modules/.bin/prettier --check src/figlet.ts
+      - name: Verify no checkout modifications
+        run: git diff --exit-code
